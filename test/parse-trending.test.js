@@ -33,6 +33,20 @@ describe("parseTrendingHtml", () => {
     assert.equal(repos[1].rank, 2);
   });
 
+  it("prefers the repository heading and keeps only the first card per case-insensitive identity", () => {
+    const html = `
+      <article><a href="/other/project">related project</a><h2><a href="/Acme/Tool">Acme / Tool</a></h2><p>first</p></article>
+      <article><h3><a href="/acme/tool">acme / tool</a></h3><p>duplicate</p></article>
+      <article><a href="/owner/bare">title-free fallback</a></article>
+    `;
+    const repos = parseTrendingHtml(html);
+
+    assert.deepEqual(repos.map(({ fullName, rank }) => [fullName, rank]), [
+      ["Acme/Tool", 1], ["owner/bare", 2],
+    ]);
+    assert.equal(repos[0].description, "first");
+  });
+
   it("throws a clear error when HTML is empty", () => {
     assert.throws(() => parseTrendingHtml(""), {
       name: "ParseError",

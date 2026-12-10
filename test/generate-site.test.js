@@ -485,6 +485,30 @@ describe("generateSite", () => {
     assert.doesNotMatch(js, /fmtlib\/fmt/);
   });
 
+  it("keeps old language bookmarks and links empty boards to the actual last appearance", () => {
+    const root = mkdtempSync(join(tmpdir(), "trending-language-history-"));
+    const dataDir = join(root, "data");
+    const siteDir = join(root, "site");
+    mkdirSync(dataDir);
+    writeSnapshot(dataDir, "2026-09-01", [sampleRepo]);
+    generateSite({ dataDir, siteDir });
+    const bookmarkedPath = join(siteDir, "languages/c-plus-plus/index.html");
+    assert.match(readFileSync(bookmarkedPath, "utf8"), /fmtlib\/fmt/);
+
+    // 八种同次数、当天有席位的语言将 C++ 挤出精选榜；中间一天没有快照。
+    writeSnapshot(dataDir, "2026-09-03", Array.from({ length: 8 }, (_, i) => ({
+      ...sampleRepo, fullName: `org/repo-${i}`, language: `Lang-${i}`, rank: i + 1,
+    })));
+    generateSite({ dataDir, siteDir });
+    const index = readFileSync(join(siteDir, "languages/index.html"), "utf8");
+    assert.match(index, /其他归档语言[\s\S]+href="c-plus-plus\/"[\s\S]+最近上榜 2026-09-01/);
+    const page = readFileSync(bookmarkedPath, "utf8");
+    assert.match(page, /2026-09-03.+没有 C\+\+ 仓库上榜/);
+    assert.match(page, /href="\.\.\/\.\.\/days\/2026-09-01\/"/);
+    assert.doesNotMatch(page, /fmtlib\/fmt|class="card"/);
+    assert.match(readFileSync(join(siteDir, "days/2026-09-01/index.html"), "utf8"), /fmtlib\/fmt/);
+  });
+
   it("renders friendly empty-state period boards with fewer than 2 days of data", () => {
     const root = mkdtempSync(join(tmpdir(), "trending-empty-boards-"));
     const dataDir = join(root, "data");

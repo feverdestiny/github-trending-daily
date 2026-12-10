@@ -169,80 +169,57 @@ export function languageSlug(language) {
  * 3. 未标注语言（缺失/空/纯空白）的仓库不进入任何子榜；
  * 4. 子榜按累计出现次数降序 → 最新一天席位数降序 → 语言名字典序排列，保证确定性；
  * 5. 每个子榜的 repos 为最新一天该语言的仓库，按当日排名升序并把 rank 重排为 1..n；
- * 6. 不同语言名派生出相同 slug 时保留排名靠前者，避免路径互相覆盖。
+ * 6. includeUnfeatured 为 true 时同时返回历史语言；精选标记与页面地址无关。
+ *    路径按首次出现顺序分配，同名 slug 的后来语言使用双连字符后缀，不覆盖旧书签。
  *
  * @param {Array<{date: string, repos?: object[]}>} days 顺序不限
- * @param {{ topLanguages?: number, minReposPerDay?: number }} [options]
- * @returns {Array<{language, slug, totalAppearances, latestCount, repos}>}
+ * @param {{ topLanguages?: number, minReposPerDay?: number, includeUnfeatured?: boolean }} [options]
  */
 export function languageBoards(days, options = {}) {
   const topLanguages = Math.max(0, Math.floor(options.topLanguages ?? 8));
   const minReposPerDay = options.minReposPerDay ?? 3;
-
-  const sorted = [...(days ?? [])].sort((a, b) =>
-    String(a?.date).localeCompare(String(b?.date)),
-  );
-  const latestDate = sorted.length ? String(sorted[sorted.length - 1].date) : null;
-
-  /** @type {Map<string, number>} 语言 → 全部快照中的累计出现次数 */
-  const totals = new Map();
-  /** @type {Map<string, number>} 语言 → 最新一天的席位数 */
-  const latestCount = new Map();
-  /** @type {Map<string, object[]>} 语言 → 最新一天的仓库 */
-  const latestRepos = new Map();
+  const sorted = [...(days ?? [])].sort((a, b) => a.date.localeCompare(b.date));
+  const latestDate = sorted.at(-1)?.date;
+  const byLanguage = new Map();
+  const slugCounts = new Map();
 
   for (const day of sorted) {
-    const isLatest = latestDate !== null && String(day?.date) === latestDate;
-    for (const repo of day?.repos ?? []) {
-      const language =
-        typeof repo?.language === "string" ? repo.language.trim() : "";
+    for (const repo of day.repos ?? []) {
+      const language = typeof repo?.language === "string" ? repo.language.trim() : "";
       if (!language) continue;
-      totals.set(language, (totals.get(language) ?? 0) + 1);
-      if (isLatest) {
-        latestCount.set(language, (latestCount.get(language) ?? 0) + 1);
-        if (!latestRepos.has(language)) latestRepos.set(language, []);
-        latestRepos.get(language).push(repo);
+      let board = byLanguage.get(language);
+      if (!board) {
+        const base = languageSlug(language);
+        const count = (slugCounts.get(base) ?? 0) + 1;
+        slugCounts.set(base, count);
+        board = {
+          language, slug: count === 1 ? base : `${base}--${count}`,
+          totalAppearances: 0, latestCount: 0, repos: [], lastSeen: day.date,
+        };
+        byLanguage.set(language, board);
+      }
+      board.totalAppearances++;
+      board.lastSeen = day.date;
+      if (day.date === latestDate) {
+        board.latestCount++;
+        board.repos.push(repo);
       }
     }
   }
 
-  const ranked = [...totals.entries()].sort(
-    (a, b) =>
-      b[1] - a[1] ||
-      (latestCount.get(b[0]) ?? 0) - (latestCount.get(a[0]) ?? 0) ||
-      a[0].localeCompare(b[0]),
+  const ranked = [...byLanguage.values()].sort((a, b) =>
+    b.totalAppearances - a.totalAppearances ||
+    b.latestCount - a.latestCount ||
+    a.language.localeCompare(b.language)
   );
-
-  const selected = new Set(
-    ranked.slice(0, topLanguages).map(([language]) => language),
-  );
-  for (const [language] of ranked) {
-    if ((latestCount.get(language) ?? 0) >= minReposPerDay) selected.add(language);
-  }
-
-  const rankOf = (repo) => {
-    const n = Number(repo?.rank);
-    return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
-  };
-
-  const boards = [];
-  const usedSlugs = new Set();
-  for (const [language, totalAppearances] of ranked) {
-    if (!selected.has(language)) continue;
-    const slug = languageSlug(language);
-    if (usedSlugs.has(slug)) continue;
-    usedSlugs.add(slug);
-    const repos = (latestRepos.get(language) ?? [])
-      .slice()
-      .sort((a, b) => rankOf(a) - rankOf(b))
-      .map((repo, index) => ({ ...repo, rank: index + 1 }));
-    boards.push({
-      language,
-      slug,
-      totalAppearances,
-      latestCount: latestCount.get(language) ?? 0,
-      repos,
-    });
-  }
-  return boards;
+  const rankOf = (repo) => Number.isFinite(Number(repo.rank)) ? Number(repo.rank) : Infinity;
+  return ranked
+    .map((board, index) => ({
+      ...board,
+      featured: index < topLanguages || board.latestCount >= minReposPerDay,
+      repos: board.repos
+        .sort((a, b) => rankOf(a) - rankOf(b))
+        .map((repo, i) => ({ ...repo, rank: i + 1 })),
+    }))
+    .filter((board) => options.includeUnfeatured || board.featured);
 }

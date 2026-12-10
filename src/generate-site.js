@@ -379,17 +379,14 @@ function aggregatePage({
  * @param {string} latestDate
  */
 function languagesIndexPage(boards, nav, latestDate) {
-  const list = boards.length
-    ? `
-        <ol class="archive-list">
-          ${boards
-            .map(
-              (board) =>
-                `<li><a href="${escapeHtml(board.slug)}/"><span class="date">${escapeHtml(board.language)}</span><span class="count">最新一天 ${board.repos.length} 个仓库</span></a></li>`,
-            )
-            .join("\n")}
-        </ol>`
-    : `<p class="empty">暂无可分组的语言数据。</p>`;
+  const featured = boards.filter((board) => board.featured);
+  const others = boards.filter((board) => !board.featured);
+  const list = (items) => `<ol class="archive-list">${items.map((board) => {
+    const detail = board.latestCount
+      ? `最新一天 ${board.latestCount} 个仓库`
+      : `最近上榜 ${escapeHtml(board.lastSeen)}`;
+    return `<li><a href="${escapeHtml(board.slug)}/"><span class="date">${escapeHtml(board.language)}</span><span class="count">${detail}</span></a></li>`;
+  }).join("\n")}</ol>`;
 
   return `
   ${header(nav)}
@@ -397,11 +394,13 @@ function languagesIndexPage(boards, nav, latestDate) {
     <section class="hero">
       <p class="eyebrow">语言 · 子榜索引</p>
       <h1>语言子榜</h1>
-      <p class="lede">共 ${boards.length} 个语言${latestDate ? ` · 数据截至 ${escapeHtml(latestDate)}` : ""}。</p>
+      <p class="lede">共 ${boards.length} 种语言${latestDate ? ` · 数据截至 ${escapeHtml(latestDate)}` : ""}。</p>
     </section>
     <section class="month-group">
-      ${list}
+      <h2>精选语言</h2>
+      ${featured.length ? list(featured) : '<p class="empty">暂无可分组的语言数据。</p>'}
     </section>
+    ${others.length ? `<section class="month-group"><h2>其他归档语言</h2>${list(others)}</section>` : ""}
   </main>
   ${footer()}`;
 }
@@ -419,7 +418,8 @@ function languageBoardPage(board, nav, latestDate) {
       ${board.repos.map((repo) => repoCard(repo)).join("\n")}
     </section>`
     : `
-    <p class="empty">最新一天（${escapeHtml(latestDate)}）没有 ${escapeHtml(board.language)} 仓库上榜。</p>`;
+    <p class="empty">最新一天（${escapeHtml(latestDate)}）没有 ${escapeHtml(board.language)} 仓库上榜。</p>
+    <p class="hero-links"><a href="../../days/${escapeHtml(board.lastSeen)}/">查看最近上榜日：${escapeHtml(board.lastSeen)}</a></p>`;
 
   return `
   ${header(nav)}
@@ -750,8 +750,8 @@ export function generateSite(options = {}) {
     );
   }
 
-  // 语言子榜：索引页 + 每个入选语言一页（/languages/<slug>/）。
-  const boards = languageBoards(snapshots);
+  // 展示顺序可以变动，但每个已归档语言的书签始终可用。
+  const boards = languageBoards(snapshots, { includeUnfeatured: true });
   mkdirSync(join(siteDir, "languages"), { recursive: true });
   writeFileSync(
     join(siteDir, "languages/index.html"),
