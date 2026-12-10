@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { enrichRepos } from "./enrich.js";
@@ -35,6 +36,36 @@ function readSameDayDigest(dataDir, date) {
     return JSON.parse(readFileSync(join(dataDir, `${date}.json`), "utf8"));
   } catch {
     return null;
+  }
+}
+
+/**
+ * 写完再发布：真实快照用同目录 rename 原子替换；示例只允许创建新日期，
+ * 用 link 的 EEXIST 而非「先判断再覆盖」，避免并发重跑以示例覆盖实抓。
+ */
+function saveSnapshot(dataDir, digest) {
+  mkdirSync(dataDir, { recursive: true });
+  const filePath = join(dataDir, `${digest.date}.json`);
+  const tempPath = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tempPath, `${JSON.stringify(digest, null, 2)}\n`, { flag: "wx" });
+    if (digest.sample) {
+      try {
+        linkSync(tempPath, filePath);
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+        const existing = JSON.parse(readFileSync(filePath, "utf8"));
+        if (existing?.date !== digest.date || !Array.isArray(existing.repos) || !existing.repos.length) {
+          throw new Error(`Cannot reuse invalid snapshot: ${filePath}`);
+        }
+        return { filePath, digest: existing, preserved: true };
+      }
+    } else {
+      renameSync(tempPath, filePath);
+    }
+    return { filePath, digest, preserved: false };
+  } finally {
+    rmSync(tempPath, { force: true });
   }
 }
 
@@ -111,6 +142,7 @@ export async function fetchTrendingHtml(options = {}) {
  * 抓取并写入 data/YYYY-MM-DD.json。
  * 实抓失败（重试耗尽）时降级为仓库内置的示例数据，并在快照中显式标注
  * `sample: true`（站点据此显示「示例数据」，不会当成真实榜单发布）。
+ * 同日已存在快照时，降级和显式示例模式都保留原文件，不刷新其抓取时间。
  *
  * 快照 Schema v2：解析完成后通过 GitHub REST API 为每个仓库就地补齐可选字段
  * `topics: string[]`、`license: string | null`（SPDX id）、`ownerAvatarUrl: string | null`。
@@ -168,8 +200,8 @@ export async function runFetch(options = {}) {
         maxAttempts: options.maxAttempts,
         retryBaseMs: options.retryBaseMs,
       });
-    } catch {
-      // 重试耗尽：降级到示例数据，快照沿用既有 `sample: true` 标注机制。
+    } catch (error) {
+      console.warn(`[fetch] Live fetch failed: ${error.message}. Keeping today's snapshot or using labeled sample data.`);
       useSample = true;
       html = readFileSync(sampleFixturePath, "utf8");
     }
@@ -208,8 +240,5 @@ export async function runFetch(options = {}) {
     }
   }
 
-  mkdirSync(dataDir, { recursive: true });
-  const filePath = join(dataDir, `${date}.json`);
-  writeFileSync(filePath, `${JSON.stringify(digest, null, 2)}\n`);
-  return { filePath, digest };
+  return saveSnapshot(dataDir, digest);
 }

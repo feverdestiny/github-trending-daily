@@ -71,13 +71,12 @@ function parseRepoHref(href) {
  */
 function findRepoIdentity($, article) {
   const $article = $(article);
-  const candidates = $article
-    .find("h2 a[href], h3 a[href], a[href]")
-    .toArray();
-
-  for (const el of candidates) {
-    const identity = parseRepoHref($(el).attr("href"));
-    if (identity) return identity;
+  // 并集选择器按 DOM 顺序返回，不能保证标题排在推广或赞助链接前。
+  for (const selector of ["h2 a[href], h3 a[href]", "a[href]"]) {
+    for (const el of $article.find(selector).toArray()) {
+      const identity = parseRepoHref($(el).attr("href"));
+      if (identity) return identity;
+    }
   }
   return null;
 }
@@ -164,9 +163,13 @@ export function parseTrendingHtml(html) {
   }
 
   const repos = [];
+  const seen = new Set();
   for (const card of cards) {
     const identity = findRepoIdentity($, card);
     if (!identity) continue;
+    const key = identity.fullName.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
 
     const $card = $(card);
     const description = $card.find("p").first().text().replace(/\s+/g, " ").trim();

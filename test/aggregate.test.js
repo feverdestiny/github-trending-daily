@@ -301,6 +301,22 @@ describe("languageBoards", () => {
     assert.ok(cpp.repos.every((r) => r.language === "C++"));
   });
 
+  it("keeps archive routes independent of featured rank, even for colliding slugs", () => {
+    const old = langDay("2026-09-01", { "R/P": 1 });
+    const fresh = langDay("2026-09-05", { "R P": 3, "R/P 2": 1 });
+    const options = { topLanguages: 1, includeUnfeatured: true };
+    const [original] = languageBoards([old], options);
+    const all = languageBoards([fresh, old], options);
+    const byLanguage = new Map(all.map((board) => [board.language, board]));
+    assert.equal(byLanguage.get("R/P").slug, original.slug);
+    assert.equal(byLanguage.get("R/P").featured, false);
+    assert.equal(byLanguage.get("R/P").lastSeen, old.date);
+    assert.equal(byLanguage.get("R/P").repos.length, 0);
+    assert.equal(byLanguage.get("R P").featured, true);
+    assert.equal(new Set(all.map((board) => board.slug)).size, 3);
+    assert.deepEqual(all, languageBoards([old, fresh], options));
+  });
+
   it("excludes unlabeled repos from every board", () => {
     const names = languageBoards(langDays).flatMap((b) =>
       b.repos.map((r) => r.fullName),

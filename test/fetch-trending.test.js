@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { fetchTrendingHtml, runFetch } from "../src/fetch-trending.js";
 import { tmpDataDir } from "./helpers.js";
@@ -126,6 +126,51 @@ describe("runFetch fallback", () => {
     assert.equal(digest.repos.length, 2);
     // 示例路径不做富集：保持完全离线（降级正发生在网络不可用时）。
     assert.equal(github.calls.length, 0);
+  });
+
+  it("never replaces a real same-day snapshot after failure or with --sample", async () => {
+    const dataDir = tmpDataDir();
+    const { filePath, digest } = await runFetch({ html: validHtml, enrich: false, now, dataDir });
+    const bytes = readFileSync(filePath);
+    const later = new Date("2026-09-06T18:00:00Z");
+    const failure = fakeFetch([new Error("offline")]);
+    for (const fallback of [{ fetch: failure.fetch, maxAttempts: 1 }, { sample: true }]) {
+      const result = await runFetch({ ...fallback, now: later, dataDir });
+
+      assert.equal(result.preserved, true);
+      assert.deepEqual(result.digest, digest);
+      assert.deepEqual(readFileSync(filePath), bytes);
+    }
+    assert.deepEqual(readdirSync(dataDir), ["2026-09-06.json"]);
+  });
+
+  it("upgrades an earlier sample when a live fetch succeeds", async () => {
+    const dataDir = tmpDataDir();
+    await runFetch({ dataDir, now, sample: true });
+    const { digest, filePath, preserved } = await runFetch({
+      fetch: fakeFetch([okResponse(validHtml)]).fetch, enrich: false, dataDir, now,
+    });
+
+    assert.equal(preserved, false);
+    assert.equal(digest.sample, undefined);
+    assert.equal(digest.repos[0].fullName, "acme/rocket");
+    assert.deepEqual(JSON.parse(readFileSync(filePath, "utf8")), digest);
+    assert.deepEqual(readdirSync(dataDir), ["2026-09-06.json"]);
+  });
+
+  it("keeps a real snapshot on markup failure and never silently replaces a broken file with a sample", async () => {
+    const dataDir = tmpDataDir();
+    const { filePath } = await runFetch({ dataDir, now, html: validHtml, enrich: false });
+    const bytes = readFileSync(filePath);
+    await assert.rejects(runFetch({
+      dataDir, now, fetch: fakeFetch([okResponse("<p>Sign in</p>".repeat(25))]).fetch,
+    }), /no trending repo cards/i);
+    assert.deepEqual(readFileSync(filePath), bytes);
+
+    writeFileSync(filePath, "truncated");
+    await assert.rejects(runFetch({ dataDir, now, sample: true }), SyntaxError);
+    assert.equal(readFileSync(filePath, "utf8"), "truncated");
+    assert.deepEqual(readdirSync(dataDir), ["2026-09-06.json"]);
   });
 
   it("does not annotate a successful live fetch", async () => {
