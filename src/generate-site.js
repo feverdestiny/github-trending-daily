@@ -21,6 +21,9 @@ import { DEFAULT_BOARDS } from "./boards.js";
 import { analyzeBoard, BOARD_PERIODS, buildBoardCatalog, loadBoardArchives } from "./board-analysis.js";
 import { boardDetail, boardHref, boardLanguage, boardsIndex } from "./board-pages.js";
 import { SITE_CSS } from "./site-css.js";
+import { renderDashboard } from "./dashboard.js";
+import { collectDailyProjects, renderExplore } from "./daily-explore.js";
+import { RANK_SEARCH, RANK_SEARCH_SCRIPT } from "./rank-search.js";
 import { renderTopics } from "./topics-page.js";
 import {
   FEED_PATH,
@@ -143,6 +146,7 @@ function page(title, cssHref, body, feedHref) {
   <a class="skip-link" href="#main-content">跳至正文</a>
   ${body}
   ${THEME_TOGGLE_SCRIPT}
+  ${body.includes('id="rank-query"') ? RANK_SEARCH_SCRIPT : ""}
 </body>
 </html>
 `;
@@ -153,18 +157,20 @@ function page(title, cssHref, body, feedHref) {
  * 周/月/语言/归档入口由它直接派生；趋势档案入口优先用 nav.trendsHref（归档深分页
  * 等目录层级更深的位置需显式传相对路径），未传时同样从 homeHref 派生。
  * 新增导航只需维护下面这一份 entries 清单。
- * @param {{ homeHref: string, trendsHref?: string, current: "home" | "boards" | "archive" | "day" | "weekly" | "monthly" | "languages" | "trends" }} nav
+ * @param {{ homeHref: string, trendsHref?: string, current: "home" | "boards" | "explore" | "topics" | "archive" | "day" | "weekly" | "monthly" | "languages" | "trends" }} nav
  */
 function header(nav) {
   const rootHref = nav.homeHref.endsWith("/") ? nav.homeHref : `${nav.homeHref}/`;
   const entries = [
     { key: "home", href: nav.homeHref, label: "今日" },
     { key: "boards", href: `${rootHref}boards/`, label: "独立榜" },
+    { key: "explore", href: `${rootHref}explore/`, label: "项目库" },
+    { key: "topics", href: `${rootHref}topics/`, label: "项目主题" },
+    { key: "archive", href: `${rootHref}archive/`, label: "归档" },
+    { key: "trends", href: nav.trendsHref ?? `${rootHref}trends/`, label: "趋势档案" },
     { key: "weekly", href: `${rootHref}weekly/`, label: "周榜" },
     { key: "monthly", href: `${rootHref}monthly/`, label: "月榜" },
     { key: "languages", href: `${rootHref}languages/`, label: "语言" },
-    { key: "archive", href: `${rootHref}archive/`, label: "归档" },
-    { key: "trends", href: nav.trendsHref ?? `${rootHref}trends/`, label: "趋势档案" },
   ];
 
   return `
@@ -175,7 +181,7 @@ function header(nav) {
         ${entries
           .map(
             (entry) =>
-              `<a href="${entry.href}"${nav.current === entry.key ? ' aria-current="page"' : ""}>${entry.label}</a>`,
+              `${entry.key === "weekly" ? '<span class="nav-caption">历史聚合</span>' : ""}<a href="${entry.href}"${nav.current === entry.key ? ' aria-current="page"' : ""}>${entry.label}</a>`,
           )
           .join("\n        ")}
       </nav>
@@ -311,13 +317,18 @@ function listPage(snapshot, heading, nav, extraBanner = "", afterList = "", tren
       ${extraBanner}
       ${sampleBanner}
     </section>
-    <section class="cards" aria-label="仓库榜单">
-      ${snapshot.repos?.length ? rankingHeader(snapshot.repos.some((repo) => repo.starsToday != null) ? "今日新增 Star" : "") : ""}
-      ${repoCards(snapshot, trends)}
-    </section>
+    ${dailyRanking(snapshot, trends)}
     ${afterList}
   </main>
   ${footer()}`;
+}
+
+function dailyRanking(snapshot, trends) {
+  return `${RANK_SEARCH}
+    <section class="cards" id="rank-results" aria-label="仓库榜单">
+      ${snapshot.repos?.length ? rankingHeader(snapshot.repos.some((repo) => repo.starsToday != null) ? "今日新增 Star" : "") : ""}
+      ${repoCards(snapshot, trends)}
+    </section>`;
 }
 
 /**
@@ -598,6 +609,8 @@ export function generateSite(options = {}) {
   const realSnapshots = snapshots.filter((snapshot) => !snapshot.sample);
   const boardAsOf = [realSnapshots[0]?.date, boardArchives.at(-1)?.date]
     .filter(Boolean).sort().at(-1) ?? snapshots[0].date;
+  const dashboardSnapshot = realSnapshots.find((snapshot) => snapshot.date === boardAsOf);
+  const dashboardBoards = boardArchives.find((archive) => archive.date === boardAsOf)?.boards;
   const independentBoards = buildBoardCatalog(boardArchives, options.boardDefinitions ?? DEFAULT_BOARDS)
     .map((board) => ({ ...board, analysis: analyzeBoard(board, boardAsOf) }));
   const boardByKey = new Map(independentBoards.map((board) => [board.key, board]));
@@ -646,14 +659,12 @@ export function generateSite(options = {}) {
     page(
       `${latest.date} · GitHub 每日热门`,
       "./assets/style.css",
-      listPage(
-        latest,
-        `${latest.date} · 今日热门`,
-        { homeHref: "./", trendsHref: "./trends/", current: "home" },
-        `<p class="hero-links"><a href="./days/${latest.date}/">当日页面</a><a href="./data/${latest.date}.json">JSON 数据</a><a href="./topics/">项目主题</a></p>`,
-        "",
-        latest.sample ? null : trendIndex,
-      ),
+      header({ homeHref: "./", trendsHref: "./trends/", current: "home" }) +
+        renderDashboard({
+          latest, asOf: boardAsOf, boards: independentBoards,
+          snapshot: dashboardSnapshot, archive: dashboardBoards,
+          ranking: dailyRanking(latest, latest.sample ? null : trendIndex),
+        }) + footer(),
       feedHref,
     ),
   );
@@ -729,13 +740,19 @@ export function generateSite(options = {}) {
   }
 
   writeIndependentBoards(siteDir, feedHref, independentBoards, boardAsOf);
-  const topicSnapshot = realSnapshots.find((snapshot) => snapshot.date === boardAsOf);
-  const topicBoards = boardArchives.find((archive) => archive.date === boardAsOf)?.boards;
+  const projects = collectDailyProjects(dashboardSnapshot, dashboardBoards);
+  mkdirSync(join(siteDir, "explore"), { recursive: true });
+  writeFileSync(join(siteDir, "explore/index.html"), page(
+    "日榜项目库 · GitHub 每日热门",
+    "../assets/style.css",
+    header({ homeHref: "../", current: "explore" }) + renderExplore(projects, boardAsOf) + footer(),
+    feedHref,
+  ));
   mkdirSync(join(siteDir, "topics"), { recursive: true });
   writeFileSync(join(siteDir, "topics/index.html"), page(
     "项目主题 · GitHub 每日热门",
     "../assets/style.css",
-    `${header({ homeHref: "../", current: "boards" })}${renderTopics(topicSnapshot, topicBoards, boardAsOf)}${footer()}`,
+    `${header({ homeHref: "../", current: "topics" })}${renderTopics(dashboardSnapshot, dashboardBoards, boardAsOf)}${footer()}`,
     feedHref,
   ));
 
@@ -830,7 +847,9 @@ export function generateSite(options = {}) {
 
 function renderIndependentRankings(rows, period, comparison, coverage) {
   return `
-    <section class="cards" aria-label="GitHub 独立榜单">
+    <section class="panel detail-rank-panel">
+    <div class="panel-heading"><h2>仓库榜单</h2>${RANK_SEARCH}</div>
+    <section class="cards" id="rank-results" aria-label="GitHub 独立榜单">
       ${rankingHeader(`${BOARD_PERIODS[period].stars} Star`)}
       ${rows.map(({ repo, previousRank, recent }) => {
         const stars = period === "daily" && !Object.hasOwn(repo, "starsInPeriod")
@@ -854,7 +873,7 @@ function renderIndependentRankings(rows, period, comparison, coverage) {
         const url = `https://github.com/${repo.fullName.split("/").map(encodeURIComponent).join("/")}`;
         return rankingRow({ repo, rank: repo.rank, url, activity, note: movement + appearances });
       }).join("")}
-    </section>`;
+    </section></section>`;
 }
 
 function writeIndependentBoards(siteDir, feedHref, boards, asOf) {

@@ -425,7 +425,7 @@ describe("generateSite", () => {
     assert.match(home, /href="\.\/feed\.xml">RSS<\/a>/);
     assert.match(day, /href="\.\.\/\.\.\/feed\.xml">RSS<\/a>/);
     assert.match(home, /href="#main-content">跳至正文<\/a>/);
-    assert.match(home, /<main class="wrap" id="main-content" tabindex="-1">/);
+    assert.match(home, /<main class="wrap dashboard" id="main-content" tabindex="-1">/);
     assert.match(home, /aria-label="排名 1">01<\/span>/);
     assert.match(home, /class="ranking-head" aria-hidden="true"/);
   });

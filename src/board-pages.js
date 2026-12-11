@@ -57,17 +57,23 @@ function stateMessage({ current, displayed }, asOf) {
 }
 
 function boardObservations({ timeline }, homeHref) {
-  return `<details class="board-method">
-    <summary>每日采集状态与统计口径</summary>
+  const marks = timeline.map(({ status, lastAttempt }) =>
+    lastAttempt && lastAttempt !== "ok" ? "retained" : status);
+  return `<div class="observation-window">
+    <h3>近 ${BOARD_WINDOW_DAYS} 天采集覆盖</h3>
+    <span>从 ${escapeHtml(timeline[0].date)} 到 ${escapeHtml(timeline.at(-1).date)}（UTC）</span>
+    <div class="coverage-strip" aria-hidden="true">${marks.map((state) => `<i class="is-${state}"></i>`).join("")}</div>
+  <details class="board-method">
+    <summary>查看日期、采集状态与分析口径</summary>
     <p>有榜和确认空榜均计入覆盖。失败和无快照不计入；保留快照代表有旧结果，但重试未更新。只与近 ${BOARD_WINDOW_DAYS} 天内同语言、同周期、同来源的上一有效快照比较。名次变化和进出榜不代表全 GitHub 的排名或增长；相邻周榜、月榜窗口可能重叠，星标不相加。</p>
     <ol class="board-timeline">${timeline.map(({ date, status, lastAttempt }) => `
       <li><time>${escapeHtml(date)}</time><span>${status === "missing" ? STATUS.missing : `<a href="${homeHref}data/boards/${date}.json">${lastAttempt && lastAttempt !== "ok" ? "保留快照" : STATUS[status]}</a>`}</span></li>`).join("")}
     </ol>
-  </details>`;
+  </details></div>`;
 }
 
 function trendSummary(analysis, homeHref) {
-  const { coverage, comparison, displayed } = analysis;
+  const { coverage, comparison, displayed, rows } = analysis;
   const comparisonNote = comparison
     ? `展示的 ${escapeHtml(displayed.date)} 快照与 ${escapeHtml(comparison.date)} 快照相隔 ${comparison.elapsedDays} 天。`
     : `近 ${BOARD_WINDOW_DAYS} 天内不足两次有效采集，暂不判断名次或进出榜变化。`;
@@ -76,6 +82,7 @@ function trendSummary(analysis, homeHref) {
       <h2>同榜走势</h2>
       <p>${comparisonNote}</p>
       <dl class="board-metrics">
+        ${displayed ? `<div><dt>该快照上榜仓库</dt><dd>${rows.length}</dd></div>` : ""}
         <div><dt>近 ${BOARD_WINDOW_DAYS} 天采集覆盖</dt><dd>${coverage} / ${BOARD_WINDOW_DAYS} 天</dd></div>
         ${comparison ? `
           <div><dt>较上次进入榜单</dt><dd>${comparison.added}</dd></div>
