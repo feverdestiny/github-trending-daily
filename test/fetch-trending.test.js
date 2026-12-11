@@ -287,3 +287,48 @@ describe("runFetch enrichment (schema v2)", () => {
     assert.equal("topics" in digest.repos[0], false);
   });
 });
+
+describe("runFetch upstream validation", () => {
+  const now = new Date("2026-09-06T00:00:00Z");
+  const invalidHtml = `<!DOCTYPE html><html lang="en"><body>${"no ranking entries ".repeat(20)}</body></html>`;
+
+  it("retries structurally incomplete 200 responses before accepting live data", async () => {
+    const { fetch, calls } = fakeFetch([okResponse(invalidHtml), okResponse(validHtml)]);
+    const result = await runFetch({ fetch, now, dataDir: tmpDataDir(), retryBaseMs: 1, enrich: false });
+    assert.equal(calls.count, 2);
+    assert.equal(result.digest.sample, undefined);
+    assert.equal(result.digest.repos[0].fullName, "acme/rocket");
+  });
+
+  it("retains the existing snapshot when all retries have unexpected markup", async () => {
+    const dataDir = tmpDataDir();
+    const { filePath } = await runFetch({ html: validHtml, now, dataDir, enrich: false });
+    const stored = readFileSync(filePath, "utf8");
+    const { fetch, calls } = fakeFetch([okResponse(invalidHtml)]);
+    await assert.rejects(runFetch({ fetch, now, dataDir, retryBaseMs: 1, maxAttempts: 2 }));
+    assert.equal(calls.count, 2);
+    assert.equal(readFileSync(filePath, "utf8"), stored);
+  });
+
+  it("stops on rejection or a rate limit without writing sample data, including across midnight", async () => {
+    for (const status of [403, 429]) {
+      const dataDir = tmpDataDir();
+      const clock = () => new Date("2026-09-06T23:58:00Z");
+      const { fetch, calls } = fakeFetch([errorResponse(status, "Stop"), okResponse(validHtml)]);
+      const result = await runFetch({ fetch, now: clock(), clock, dataDir, retryBaseMs: 1, enrich: false });
+      assert.equal(calls.count, 1);
+      assert.equal(result.sourcePaused, true);
+      assert.equal(result.digest, undefined);
+      assert.ok(result.pausedUntil >= new Date("2026-09-07T00:28:00Z"));
+      assert.deepEqual(readdirSync(dataDir), ["trending-pause.json"]);
+
+      const rerun = await runFetch({ fetch, now: new Date("2026-09-07T00:10:00Z"), dataDir, enrich: false });
+      assert.equal(rerun.sourcePaused, true);
+      assert.equal(calls.count, 1);
+
+      const resumed = await runFetch({ fetch, now: new Date("2026-09-07T01:00:00Z"), dataDir, enrich: false });
+      assert.equal(resumed.digest.repos[0].fullName, "acme/rocket");
+      assert.equal(calls.count, 2);
+    }
+  });
+});

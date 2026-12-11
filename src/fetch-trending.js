@@ -5,12 +5,19 @@ import { fileURLToPath } from "node:url";
 import { enrichRepos } from "./enrich.js";
 import { ParseError, parseTrendingHtml } from "./parse-trending.js";
 import { enrichWithTldr } from "./tldr.js";
+import { pauseUntilForResponse, readTrendingPause, saveTrendingPause } from "./trending-pause.js";
 
 export const TRENDING_URL = "https://github.com/trending?since=daily";
 
-/** 模拟常见桌面浏览器，降低被当成脚本直接拒绝的概率。 */
-export const BROWSER_USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
+const USER_AGENT = "github-trending-daily/1.0 (+https://github.com/feverdestiny/github-trending-daily)";
+
+class SourcePausedError extends Error {
+  constructor(message, until) {
+    super(message);
+    this.until = until;
+  }
+}
+class TrendingLayoutError extends Error {}
 
 /** 单次抓取最多尝试的次数（含首次）。 */
 export const FETCH_MAX_ATTEMPTS = 3;
@@ -78,14 +85,16 @@ export function utcDate(now = new Date()) {
 }
 
 /**
- * 拉取趋势页 HTML。网络错误（含超时）、非 200、响应体过短都会触发重试；
- * 有限次尝试（默认 3 次，短指数退避）耗尽后抛出最后一次错误。
+ * 拉取趋势页并可在重试边界内验证 HTML。主动限流或拒绝时结束本轮，
+ * 不在同一轮继续请求其他榜单。
  * 通过 options.fetch 注入便于测试。
  * @param {{
  *   fetch?: typeof fetch,
  *   timeoutMs?: number,
  *   maxAttempts?: number,
- *   retryBaseMs?: number
+ *   retryBaseMs?: number,
+ *   validateHtml?: (html: string) => void,
+ *   clock?: () => Date
  * }} [options]
  * @returns {Promise<string>}
  */
@@ -96,6 +105,7 @@ export async function fetchTrendingHtml(options = {}) {
   const retryBaseMs = options.retryBaseMs ?? FETCH_RETRY_BASE_MS;
 
   let lastError;
+  let layoutError;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     if (attempt > 1) {
       await sleep(retryBaseMs * 2 ** (attempt - 2));
@@ -106,7 +116,7 @@ export async function fetchTrendingHtml(options = {}) {
       try {
         response = await fetchFn(TRENDING_URL, {
           headers: {
-            "User-Agent": BROWSER_USER_AGENT,
+            "User-Agent": USER_AGENT,
             Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.9",
           },
@@ -118,24 +128,33 @@ export async function fetchTrendingHtml(options = {}) {
         throw new Error(`Failed to request ${TRENDING_URL}: ${reason}`);
       }
 
-      const html = await response.text();
       if (!response.ok) {
-        throw new Error(
-          `GitHub trending returned HTTP ${response.status} ${response.statusText}. Body snippet: ${html.slice(0, 180)}`,
-        );
+        const message = `GitHub trending returned HTTP ${response.status} ${response.statusText}`;
+        const until = pauseUntilForResponse(response, options.clock?.() ?? new Date());
+        if (until) throw new SourcePausedError(message, until);
+        throw new Error(message);
       }
+      const html = await response.text();
       if (html.trim().length < 200) {
         throw new ParseError(
           `Trending HTML is unexpectedly short (${html.length} bytes). The response may be partial or blocked.`,
         );
       }
+      try {
+        options.validateHtml?.(html);
+      } catch (error) {
+        if (!(error instanceof ParseError)) throw error;
+        throw new TrendingLayoutError(error.message, { cause: error });
+      }
       return html;
     } catch (error) {
+      if (error instanceof SourcePausedError) throw error;
+      if (error instanceof TrendingLayoutError) layoutError = error;
       lastError = error instanceof Error ? error : new Error(String(error));
     }
   }
 
-  throw lastError;
+  throw layoutError ?? lastError;
 }
 
 /**
@@ -159,6 +178,7 @@ export async function fetchTrendingHtml(options = {}) {
  * @param {{
  *   dataDir?: string,
  *   now?: Date,
+ *   clock?: () => Date,
  *   fetch?: typeof fetch,
  *   html?: string,
  *   sample?: boolean,
@@ -186,27 +206,33 @@ export async function runFetch(options = {}) {
   const date = utcDate(now);
   const explicitSample = options.sample === true;
 
-  let html;
+  let repos;
   let useSample = explicitSample;
   if (options.html !== undefined) {
-    html = options.html;
-  } else if (explicitSample) {
-    html = readFileSync(sampleFixturePath, "utf8");
-  } else {
+    repos = parseTrendingHtml(options.html);
+  } else if (!explicitSample) {
+    const pausedUntil = readTrendingPause({ dataDir, now });
+    if (pausedUntil) return { sourcePaused: true, pausedUntil };
     try {
-      html = await fetchTrendingHtml({
+      await fetchTrendingHtml({
         fetch: options.fetch,
         timeoutMs: options.timeoutMs,
         maxAttempts: options.maxAttempts,
         retryBaseMs: options.retryBaseMs,
+        clock: options.clock,
+        validateHtml: (html) => { repos = parseTrendingHtml(html); },
       });
     } catch (error) {
+      if (error instanceof TrendingLayoutError) throw error;
+      if (error instanceof SourcePausedError) {
+        await saveTrendingPause({ dataDir, until: error.until });
+        return { sourcePaused: true, pausedUntil: error.until };
+      }
       console.warn(`[fetch] Live fetch failed: ${error.message}. Keeping today's snapshot or using labeled sample data.`);
       useSample = true;
-      html = readFileSync(sampleFixturePath, "utf8");
     }
   }
-  const repos = parseTrendingHtml(html);
+  repos ??= parseTrendingHtml(readFileSync(sampleFixturePath, "utf8"));
 
   const digest = {
     date,
