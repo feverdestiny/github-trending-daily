@@ -35,8 +35,8 @@ export function renderExplore(projects, asOf) {
       ${projects.map(({ repo, sources }) => `<article class="card project-row">
         <div>
           <h2 class="repo"><a href="https://github.com/${repo.fullName}" target="_blank" rel="noreferrer">${escapeHtml(repo.fullName)}</a></h2>
-          <p class="desc">${escapeHtml(repo.description || "暂无简介")}</p>
-          <div class="meta"><span class="lang">${escapeHtml(repo.language || "未标注语言")}</span>
+          <p class="desc"${repo.description ? "" : " data-ui-copy"}>${escapeHtml(repo.description || "暂无简介")}</p>
+          <div class="meta"><span class="lang${repo.language ? "" : " muted"}">${escapeHtml(repo.language || "未标注语言")}</span>
             ${Number.isInteger(repo.stars) ? `<span class="stars">★ ${formatCount(repo.stars)}</span>` : ""}
           </div>
         </div>

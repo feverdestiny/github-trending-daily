@@ -83,6 +83,7 @@ a:hover { text-decoration-thickness: 2px; }
 .header-inner {
   display: grid;
   grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   height: 100%;
   padding: 24px 15px 15px;
@@ -135,10 +136,12 @@ a:hover { text-decoration-thickness: 2px; }
 .nav a::before {
   content: "◇";
   width: 24px;
+  flex: none;
   margin-right: 7px;
   color: var(--violet);
   font: 17px/1 var(--mono);
 }
+html[lang="en"] .nav a { white-space: normal; }
 .nav a:nth-child(1)::before { content: "⌂"; }
 .nav a:nth-child(2)::before { content: "▦"; }
 .nav a:nth-child(3)::before { content: "#"; }
@@ -158,10 +161,24 @@ a:hover { text-decoration-thickness: 2px; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+.feed-link { padding-inline: 7px; }
+.locale-switch {
+  display: grid;
+  place-items: center;
+  min-height: 36px;
+  padding-inline: 6px;
+  border-radius: 6px;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.locale-switch:hover { color: var(--accent); background: var(--raised); }
 .theme-toggle {
   display: grid;
   place-items: center;
@@ -530,8 +547,9 @@ html[data-theme="dark"] .icon-moon { display: none; }
   .brand { min-height: 44px; grid-column: 1; margin: 0; padding: 0; border: 0; grid-template-columns: 31px auto; justify-content: start; gap: 0 8px; }
   .brand::before { width: 31px; }
   .brand::after { align-self: end; }
-  .header-actions { grid-column: 2; grid-row: 1; padding: 0; border: 0; gap: 4px; }
+  .header-actions { grid-column: 2; grid-row: 1; padding: 0; border: 0; gap: 2px; }
   .nav { grid-column: 1 / -1; flex-direction: row; gap: 5px; overflow-x: auto; padding: 1px 1px 4px; }
+  html[lang="en"] .nav a { white-space: nowrap; }
   .nav a, .nav a:nth-of-type(n+7) { min-height: 34px; margin: 0; font-size: 12px; padding: 4px 8px; }
   .nav a::before, .nav-caption { display: none; }
   .nav a:focus-visible { outline-offset: -2px; }
