@@ -157,7 +157,7 @@ describe("generateSite", () => {
     // 许可证（弱化文本）
     assert.match(home, /<span class="license">MIT 许可证<\/span>/);
     // 当日增速（突出的 +N）
-    assert.match(home, /今日新增 \+963</);
+    assert.match(home, /今日新增<\/span> \+963</);
     // 作者头像作为属性出现
     assert.match(
       home,
@@ -206,7 +206,7 @@ describe("generateSite", () => {
     assert.doesNotMatch(v1Day, /今日新增/);
     assert.doesNotMatch(v1Day, /class="delta"/);
     // 字段存在且为 0：照常显示 +0
-    assert.match(zeroDay, /<span class="delta">今日新增 \+0<\/span>/);
+    assert.match(zeroDay, /<span class="delta"><span class="delta-label">今日新增<\/span> \+0<\/span>/);
   });
 
   it("paginates the archive at 30 days per page with month groups and correct pager links", () => {
@@ -412,6 +412,24 @@ describe("generateSite", () => {
     assert.match(home, /id="theme-toggle"/);
   });
 
+  it("keeps the redesigned navigation accessible from nested pages", () => {
+    const root = mkdtempSync(join(tmpdir(), "trending-navigation-"));
+    const dataDir = join(root, "data");
+    const siteDir = join(root, "site");
+    mkdirSync(dataDir);
+    writeSnapshot(dataDir, "2026-09-04", [sampleRepo]);
+    generateSite({ dataDir, siteDir });
+
+    const home = readFileSync(join(siteDir, "index.html"), "utf8");
+    const day = readFileSync(join(siteDir, "days/2026-09-04/index.html"), "utf8");
+    assert.match(home, /href="\.\/feed\.xml">RSS<\/a>/);
+    assert.match(day, /href="\.\.\/\.\.\/feed\.xml">RSS<\/a>/);
+    assert.match(home, /href="#main-content">跳至正文<\/a>/);
+    assert.match(home, /<main class="wrap" id="main-content" tabindex="-1">/);
+    assert.match(home, /aria-label="排名 1">01<\/span>/);
+    assert.match(home, /class="ranking-head" aria-hidden="true"/);
+  });
+
   it("renders weekly/monthly boards and language sub-boards reachable from the nav", () => {
     const root = mkdtempSync(join(tmpdir(), "trending-boards-"));
     const dataDir = join(root, "data");
@@ -602,6 +620,7 @@ describe("generateSite", () => {
 
     // 总榜：按累计天数排序（alpha 4 天 > beta 2 天 > gamma 1 天）
     assert.match(trends, /<h1>趋势档案<\/h1>/);
+    assert.ok(trends.includes('<link rel="stylesheet" href="../assets/style.css">'));
     assert.match(trends, /已收录 4 天快照 · 3 个仓库曾上榜/);
     assert.ok(trends.indexOf("acme/alpha") < trends.indexOf("acme/beta"));
     assert.ok(trends.indexOf("acme/beta") < trends.indexOf("acme/gamma"));

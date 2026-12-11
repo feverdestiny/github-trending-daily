@@ -139,13 +139,15 @@ function page(title, cssHref, body, feedHref) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
   <title>${escapeHtml(title)}</title>
-  <meta name="description" content="GitHub 每日 Trending 归档：卡片式榜单、话题标签、增速与讨论外链">
+  <meta name="description" content="GitHub 每日 Trending 归档：浏览每日热门项目、星标增长、语言子榜与历史趋势。">
   ${THEME_BOOTSTRAP}
   <link rel="stylesheet" href="${cssHref}">
   <link rel="alternate" type="application/atom+xml" title="GitHub 每日热门" href="${escapeHtml(feedHref)}">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">跳至正文</a>
   ${body}
   ${THEME_TOGGLE_SCRIPT}
 </body>
@@ -167,23 +169,24 @@ function header(nav) {
     { key: "weekly", href: `${rootHref}weekly/`, label: "周榜" },
     { key: "monthly", href: `${rootHref}monthly/`, label: "月榜" },
     { key: "languages", href: `${rootHref}languages/`, label: "语言" },
-    { key: "trends", href: nav.trendsHref ?? `${rootHref}trends/`, label: "趋势档案" },
     { key: "archive", href: `${rootHref}archive/`, label: "归档" },
+    { key: "trends", href: nav.trendsHref ?? `${rootHref}trends/`, label: "趋势档案" },
   ];
 
   return `
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="${nav.homeHref}">GitHub 每日热门</a>
+      <nav class="nav" aria-label="站点导航">
+        ${entries
+          .map(
+            (entry) =>
+              `<a href="${entry.href}"${nav.current === entry.key ? ' aria-current="page"' : ""}>${entry.label}</a>`,
+          )
+          .join("\n        ")}
+      </nav>
       <div class="header-actions">
-        <nav class="nav" aria-label="站点导航">
-          ${entries
-            .map(
-              (entry) =>
-                `<a href="${entry.href}"${nav.current === entry.key ? ' aria-current="page"' : ""}>${entry.label}</a>`,
-            )
-            .join("\n          ")}
-        </nav>
+        <a class="feed-link" href="${rootHref}${FEED_PATH}">RSS</a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换深浅色模式">${THEME_ICONS}</button>
       </div>
     </div>
@@ -199,8 +202,40 @@ function footer() {
   </footer>`;
 }
 
+/** 榜单行共用结构；上层按页面提供已转义的可选内容。 */
+function rankingRow({ repo, rank, url, activity = "", avatar = "", details = "", note = "", links = "" }) {
+  const position = Number(rank) || 0;
+  return `
+      <article class="card">
+        <span class="rank" aria-label="排名 ${position}">${String(position).padStart(2, "0")}</span>
+        <div class="card-content">
+          <div class="card-head">
+            ${avatar}<h2 class="repo"><a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(repo.fullName)}</a></h2>
+          </div>
+          <p class="desc">${repo.description ? escapeHtml(repo.description) : "暂无简介"}</p>
+          <div class="meta">
+            ${languageChip(repo)}
+            <span class="stars">★ ${formatCount(repo.stars)}</span>
+            ${note}
+          </div>
+          ${details}
+        </div>
+        ${activity || links ? `<div class="card-aside">${activity}${links}</div>` : ""}
+      </article>`;
+}
+
+function discussionLinks(fullName) {
+  return `<span class="discuss" aria-label="讨论">` +
+    `<a href="${escapeHtml(hnSearchUrl(fullName))}" target="_blank" rel="noreferrer">HN</a> · ` +
+    `<a href="${escapeHtml(redditSearchUrl(fullName))}" target="_blank" rel="noreferrer">Reddit</a></span>`;
+}
+
+function rankingHeader(activityLabel = "") {
+  return `<div class="ranking-head" aria-hidden="true"><span>#</span><span>仓库（Owner / Repo）</span><span>${activityLabel}</span></div>`;
+}
+
 /**
- * 单个仓库卡片：排名、全名外链、简介（钳制行数）、语言圆点、总星标、
+ * 单个仓库榜单行：排名、全名外链、简介、语言圆点、总星标、
  * 当日增速、连续上榜徽标、话题标签、许可证、作者头像与 HN/Reddit 讨论外链。
  * v1 旧快照没有 topics/license/ownerAvatarUrl，对应区块直接省略。
  * @param {object} repo
@@ -208,18 +243,18 @@ function footer() {
  *   currentStreak ≥ 2 时展示「连续上榜 N 天 · 峰值 #M」徽标
  */
 function repoCard(repo, trend = null) {
-  const name = escapeHtml(repo.fullName);
-  const description = repo.description ? escapeHtml(repo.description) : "暂无简介";
-  const language = languageChip(repo);
   const streak =
     trend && trend.currentStreak >= 2
       ? `<span class="streak">连续上榜 ${escapeHtml(trend.currentStreak)} 天 · 峰值 #${trend.bestRank == null ? "?" : escapeHtml(trend.bestRank)}</span>`
       : "";
-  const topics = Array.isArray(repo.topics) && repo.topics.length
+  const topicList = Array.isArray(repo.topics) && repo.topics.length
     ? `<ul class="topics">${repo.topics
         .map((topic) => `<li class="topic">${escapeHtml(topic)}</li>`)
         .join("")}</ul>`
     : "";
+  const topics = topicList && repo.topics.length > 6
+    ? `<details class="topic-details"><summary>话题标签（${repo.topics.length}）</summary>${topicList}</details>`
+    : topicList;
   const license = repo.license
     ? `<span class="license">${escapeHtml(repo.license)} 许可证</span>`
     : "";
@@ -233,27 +268,12 @@ function repoCard(repo, trend = null) {
   // v1 旧快照没有 starsToday：不渲染「今日新增 +0」的假增速；字段为 0 时仍显示 +0。
   const delta = repo.starsToday == null
     ? ""
-    : `<span class="delta">今日新增 +${formatCount(repo.starsToday)}</span>`;
+    : `<span class="delta"><span class="delta-label">今日新增</span> +${formatCount(repo.starsToday)}</span>`;
 
-  return `
-      <article class="card">
-        <div class="card-head">
-          <span class="rank" aria-label="排名 ${Number(repo.rank) || ""}">${Number(repo.rank) || ""}</span>
-          <h2 class="repo"><a href="${escapeHtml(repo.url)}" target="_blank" rel="noreferrer">${name}</a></h2>${streak}${avatar}
-        </div>
-        <p class="desc">${description}</p>
-        ${tldr}
-        ${topics}
-        <div class="meta">
-          ${language}
-          <span class="stars">★ ${formatCount(repo.stars)}</span>
-          ${delta}
-        </div>
-        <div class="card-foot">
-          ${license}
-          <span class="discuss">讨论 <a href="${escapeHtml(hnSearchUrl(repo.fullName))}" target="_blank" rel="noreferrer">HN</a> · <a href="${escapeHtml(redditSearchUrl(repo.fullName))}" target="_blank" rel="noreferrer">Reddit</a></span>
-        </div>
-      </article>`;
+  return rankingRow({
+    repo, rank: repo.rank, url: repo.url, avatar, details: tldr + topics, note: license + streak,
+    activity: delta, links: discussionLinks(repo.fullName),
+  });
 }
 
 /**
@@ -288,15 +308,17 @@ function listPage(snapshot, heading, nav, extraBanner = "", afterList = "", tren
 
   return `
   ${header(nav)}
-  <main class="wrap">
-    <section class="hero">
-      <p class="eyebrow">GitHub Trending · 全语言 · 按日归档</p>
-      <h1>${escapeHtml(heading)}</h1>
-      <p class="lede">共 ${snapshot.repos?.length ?? 0} 个仓库${fetched ? ` · 抓取于 ${escapeHtml(fetched)}` : ""}</p>
-      ${sampleBanner}
+  <main class="wrap" id="main-content" tabindex="-1">
+    <section class="hero hero-daily">
+      <div>
+        <h1>${escapeHtml(heading)}</h1>
+        <p class="lede">共 ${snapshot.repos?.length ?? 0} 个仓库${fetched ? ` · 抓取于 ${escapeHtml(fetched)}` : ""}</p>
+      </div>
       ${extraBanner}
+      ${sampleBanner}
     </section>
     <section class="cards" aria-label="仓库榜单">
+      ${snapshot.repos?.length ? rankingHeader(snapshot.repos.some((repo) => repo.starsToday != null) ? "今日新增 Star" : "") : ""}
       ${repoCards(snapshot, trends)}
     </section>
     ${afterList}
@@ -305,43 +327,27 @@ function listPage(snapshot, heading, nav, extraBanner = "", afterList = "", tren
 }
 
 /**
- * 周/月聚合榜卡片：与日榜卡片同构，但增速为区间累计（+N (7天) / +N (30天)），
- * 卡片脚注展示窗口内上榜天数。
+ * 周/月聚合榜单行：与日榜卡片同构，但增速为区间累计（+N (7天) / +N (30天)），
+ * 附带窗口内上榜天数。
  * @param {object} entry src/aggregate.js 聚合榜条目
  * @param {number} windowDays
  */
 function aggregateCard(entry, windowDays) {
-  const name = escapeHtml(entry.fullName);
-  const description = entry.description ? escapeHtml(entry.description) : "暂无简介";
-  const language = languageChip(entry);
-
-  return `
-      <article class="card">
-        <div class="card-head">
-          <span class="rank" aria-label="排名 ${Number(entry.rank) || ""}">${Number(entry.rank) || ""}</span>
-          <h2 class="repo"><a href="${escapeHtml(entry.url)}" target="_blank" rel="noreferrer">${name}</a></h2>
-        </div>
-        <p class="desc">${description}</p>
-        <div class="meta">
-          ${language}
-          <span class="stars">★ ${formatCount(entry.stars)}</span>
-          <span class="delta">+${formatCount(entry.totalDelta)} (${windowDays}天)</span>
-        </div>
-        <div class="card-foot">
-          <span class="appear">${windowDays} 天中上榜 ${Number(entry.appearanceDays) || 0} 天</span>
-          <span class="discuss">讨论 <a href="${escapeHtml(hnSearchUrl(entry.fullName))}" target="_blank" rel="noreferrer">HN</a> · <a href="${escapeHtml(redditSearchUrl(entry.fullName))}" target="_blank" rel="noreferrer">Reddit</a></span>
-        </div>
-      </article>`;
+  return rankingRow({
+    repo: entry, rank: entry.rank, url: entry.url,
+    activity: `<span class="delta"><span class="delta-label">区间新增</span> +${formatCount(entry.totalDelta)} (${windowDays}天)</span>`,
+    note: `<span class="appear">${windowDays} 天中上榜 ${Number(entry.appearanceDays) || 0} 天</span>`,
+    links: discussionLinks(entry.fullName),
+  });
 }
 
 /**
  * 周/月聚合榜页。窗口内快照不足 2 天、或没有仓库上榜 ≥2 天时渲染友好空状态。
- * @param {{ heading: string, eyebrow: string, entries: object[], windowDays: number,
+ * @param {{ heading: string, entries: object[], windowDays: number,
  *    start: string, end: string, nav: object, emptyMessage: string, sample?: boolean }} options
  */
 function aggregatePage({
   heading,
-  eyebrow,
   entries,
   windowDays,
   start,
@@ -353,6 +359,7 @@ function aggregatePage({
   const cards = entries.length
     ? `
     <section class="cards" aria-label="聚合榜单">
+      ${rankingHeader("区间累计新增 Star")}
       ${entries.map((entry) => aggregateCard(entry, windowDays)).join("\n")}
     </section>`
     : `
@@ -360,9 +367,9 @@ function aggregatePage({
 
   return `
   ${header(nav)}
-  <main class="wrap">
+  <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
-      <p class="eyebrow">${escapeHtml(eyebrow)}</p>
+
       <h1>${escapeHtml(heading)}</h1>
       <p class="lede">${escapeHtml(start)} 至 ${escapeHtml(end)}（${windowDays} 天）· 按区间星标增量排序，仅收录出现 ≥2 天的仓库</p>
       ${sample ? `<p class="banner sample">聚合窗口内包含<strong>示例数据</strong>，不是完整的线上抓取结果。</p>` : ""}
@@ -390,17 +397,16 @@ function languagesIndexPage(boards, nav, latestDate) {
 
   return `
   ${header(nav)}
-  <main class="wrap">
+  <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
-      <p class="eyebrow">语言 · 子榜索引</p>
       <h1>语言子榜</h1>
       <p class="lede">共 ${boards.length} 种语言${latestDate ? ` · 数据截至 ${escapeHtml(latestDate)}` : ""}。</p>
     </section>
     <section class="month-group">
-      <h2>精选语言</h2>
+      <h2 class="month-heading">精选语言</h2>
       ${featured.length ? list(featured) : '<p class="empty">暂无可分组的语言数据。</p>'}
     </section>
-    ${others.length ? `<section class="month-group"><h2>其他归档语言</h2>${list(others)}</section>` : ""}
+    ${others.length ? `<section class="month-group"><h2 class="month-heading">其他归档语言</h2>${list(others)}</section>` : ""}
   </main>
   ${footer()}`;
 }
@@ -415,6 +421,7 @@ function languageBoardPage(board, nav, latestDate) {
   const cards = board.repos.length
     ? `
     <section class="cards" aria-label="语言子榜">
+      ${rankingHeader(board.repos.some((repo) => repo.starsToday != null) ? "今日新增 Star" : "")}
       ${board.repos.map((repo) => repoCard(repo)).join("\n")}
     </section>`
     : `
@@ -423,9 +430,8 @@ function languageBoardPage(board, nav, latestDate) {
 
   return `
   ${header(nav)}
-  <main class="wrap">
+  <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
-      <p class="eyebrow">语言子榜 · 最新一天</p>
       <h1>${escapeHtml(board.language)}</h1>
       <p class="lede">${escapeHtml(latestDate)} 共 ${board.repos.length} 个仓库上榜</p>
     </section>
@@ -510,9 +516,8 @@ function archiveBody(snapshots, pageNum, pageCount) {
 
   return `
       ${header({ homeHref: pageNum === 1 ? "../" : "../../../", trendsHref: pageNum === 1 ? "../trends/" : "../../../trends/", current: "archive" })}
-      <main class="wrap">
+      <main class="wrap" id="main-content" tabindex="-1">
         <section class="hero">
-          <p class="eyebrow">归档 · 按月分组</p>
           <h1>全部日报</h1>
           <p class="lede">共 ${snapshots.length} 天，最新在上。</p>
         </section>
@@ -524,7 +529,7 @@ function archiveBody(snapshots, pageNum, pageCount) {
 
 /**
  * "历史最热"总榜单个卡片：榜单名次 + 仓库身份 + 跨日趋势统计行。
- * 复用日榜卡片的视觉结构（rank/repo/desc/meta/card-foot）。
+ * 复用日榜的行结构。
  * @param {object} entry buildTrendIndex 产出的上榜档案
  * @param {number} position 榜单位次（0 起）
  */
@@ -532,23 +537,10 @@ function trendCard(entry, position) {
   const peak =
     entry.bestRank == null ? "峰值未知" : `峰值 #${escapeHtml(entry.bestRank)}`;
   const stats = `累计上榜 ${escapeHtml(entry.totalDays)} 天 · ${peak} · 最长连续 ${escapeHtml(entry.longestStreak)} 天 · 最近上榜 ${escapeHtml(entry.lastSeen)}`;
-  const language = languageChip(entry);
-
-  return `
-      <article class="card">
-        <div class="card-head">
-          <span class="rank" aria-label="历史最热第 ${position + 1} 名">${position + 1}</span>
-          <h2 class="repo"><a href="${escapeHtml(entry.url || `https://github.com/${entry.fullName}`)}" target="_blank" rel="noreferrer">${escapeHtml(entry.fullName)}</a></h2>
-        </div>
-        <p class="desc">${entry.description ? escapeHtml(entry.description) : "暂无简介"}</p>
-        <div class="meta">
-          ${language}
-          <span class="stars">★ ${formatCount(entry.stars)}</span>
-        </div>
-        <div class="card-foot">
-          <span class="trend-stats">${stats}</span>
-        </div>
-      </article>`;
+  return rankingRow({
+    repo: entry, rank: position + 1, url: entry.url || `https://github.com/${entry.fullName}`,
+    note: `<span class="trend-stats">${stats}</span>`,
+  });
 }
 
 /**
@@ -567,14 +559,14 @@ function trendsBody(trendIndex, historyDays) {
     historyDays < 2
       ? `<p class="empty">档案还在积累中：趋势统计至少需要两天的历史快照。可以先到 <a href="../archive/">归档</a> 看看已收录的日报。</p>`
       : `<section class="cards" aria-label="历史最热榜单">
+          ${rankingHeader()}
           ${entries.map((entry, position) => trendCard(entry, position)).join("\n")}
         </section>`;
 
   return `
   ${header({ homeHref: "../", trendsHref: "./", current: "trends" })}
-  <main class="wrap">
+  <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
-      <p class="eyebrow">上榜档案 · 历史最热</p>
       <h1>趋势档案</h1>
       <p class="lede">${lede}</p>
     </section>
@@ -638,9 +630,9 @@ export function generateSite(options = {}) {
       "./assets/style.css",
       listPage(
         latest,
-        `${latest.date} 今日热门`,
+        `${latest.date} · 今日热门`,
         { homeHref: "./", trendsHref: "./trends/", current: "home" },
-        `<p class="hero-links"><a href="./days/${latest.date}/">查看当日独立页面</a><a href="./data/${latest.date}.json">本日数据 JSON</a></p>`,
+        `<p class="hero-links"><a href="./days/${latest.date}/">当日页面</a><a href="./data/${latest.date}.json">JSON 数据</a></p>`,
         "",
         trendIndex,
       ),
@@ -653,7 +645,7 @@ export function generateSite(options = {}) {
     join(siteDir, "trends/index.html"),
     page(
       "趋势档案 · GitHub 每日热门",
-      "./assets/style.css",
+      "../assets/style.css",
       trendsBody(trendIndex, snapshots.length),
       feedHref,
     ),
@@ -736,7 +728,6 @@ export function generateSite(options = {}) {
         "../assets/style.css",
         aggregatePage({
           heading,
-          eyebrow: `GitHub Trending · ${windowDays} 天滚动聚合`,
           entries,
           windowDays,
           start: window.start,
@@ -791,7 +782,7 @@ export function generateSite(options = {}) {
       "./assets/style.css",
       `
       ${header({ homeHref: "./", trendsHref: "./trends/", current: "home" })}
-      <main class="wrap">
+      <main class="wrap" id="main-content" tabindex="-1">
         <section class="hero">
           <h1>页面不存在</h1>
           <p class="lede"><a href="./">回到今日热门</a> · <a href="./archive/">查看归档</a> · <a href="./trends/">趋势档案</a></p>
