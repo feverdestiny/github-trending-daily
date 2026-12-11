@@ -21,6 +21,7 @@ import { DEFAULT_BOARDS } from "./boards.js";
 import { analyzeBoard, BOARD_PERIODS, buildBoardCatalog, loadBoardArchives } from "./board-analysis.js";
 import { boardDetail, boardHref, boardLanguage, boardsIndex } from "./board-pages.js";
 import { SITE_CSS } from "./site-css.js";
+import { writeSiteLocales } from "./site-i18n.js";
 import { renderDashboard } from "./dashboard.js";
 import { collectDailyProjects, renderExplore } from "./daily-explore.js";
 import { RANK_SEARCH, RANK_SEARCH_SCRIPT } from "./rank-search.js";
@@ -212,7 +213,7 @@ function rankingRow({ repo, rank, url, activity = "", avatar = "", details = "",
           <div class="card-head">
             ${avatar}<h2 class="repo"><a href="${escapeHtml(url)}" target="_blank" rel="noreferrer">${escapeHtml(repo.fullName)}</a></h2>
           </div>
-          <p class="desc">${repo.description ? escapeHtml(repo.description) : "暂无简介"}</p>
+          <p class="desc"${repo.description ? "" : " data-ui-copy"}>${repo.description ? escapeHtml(repo.description) : "暂无简介"}</p>
           <div class="meta">
             ${languageChip(repo)}
             ${repo.stars == null ? "" : `<span class="stars">★ ${formatCount(repo.stars)}</span>`}
@@ -842,6 +843,7 @@ export function generateSite(options = {}) {
     ),
   );
 
+  writeSiteLocales(siteDir, siteUrl);
   return { latestDate: latest.date, dates, siteDir, siteUrl };
 }
 

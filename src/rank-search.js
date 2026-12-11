@@ -18,6 +18,7 @@ export const RANK_SEARCH_SCRIPT = `<script>
     }));
     if (!rows.length) return;
     controls.hidden = false;
+    const english = document.documentElement.lang === "en";
     const update = () => {
       const words = input.value.trim().toLowerCase().split(/\\s+/).filter(Boolean);
       let matches = 0;
@@ -25,7 +26,9 @@ export const RANK_SEARCH_SCRIPT = `<script>
         row.hidden = !words.every((word) => text.includes(word));
         if (!row.hidden) matches += 1;
       }
-      status.textContent = words.length ? (matches ? matches + " 个匹配仓库" : "没有匹配的仓库") : "";
+      status.textContent = !words.length ? ""
+        : english ? (matches ? matches + (matches === 1 ? " matching repository" : " matching repositories") : "No matching repositories")
+        : (matches ? matches + " 个匹配仓库" : "没有匹配的仓库");
     };
     input.addEventListener("input", update);
     update();
