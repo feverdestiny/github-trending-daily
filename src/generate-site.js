@@ -16,7 +16,12 @@ import {
 } from "./aggregate.js";
 import { buildTrendIndex, sortTrendLeaderboard } from "./trend-archive.js";
 import { formatCount } from "./format.js";
+import { escapeHtml } from "./html.js";
+import { DEFAULT_BOARDS } from "./boards.js";
+import { analyzeBoard, BOARD_PERIODS, buildBoardCatalog, loadBoardArchives } from "./board-analysis.js";
+import { boardDetail, boardHref, boardLanguage, boardsIndex } from "./board-pages.js";
 import { SITE_CSS } from "./site-css.js";
+import { renderTopics } from "./topics-page.js";
 import {
   FEED_PATH,
   generateAtomFeed,
@@ -29,19 +34,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** 归档分页大小：每页 30 天。 */
 export const ARCHIVE_PAGE_SIZE = 30;
 
-/**
- * 转义用户/抓取文本，避免描述里的 HTML 破坏页面。
- * 同时用于普通文本与 HTML 属性值（引号会被转义）。
- * @param {unknown} value
- */
-export function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
+export { escapeHtml } from "./html.js";
 
 /**
  * HN / Reddit 讨论搜索外链：纯 URL 模板，零抓取。
@@ -160,12 +153,13 @@ function page(title, cssHref, body, feedHref) {
  * 周/月/语言/归档入口由它直接派生；趋势档案入口优先用 nav.trendsHref（归档深分页
  * 等目录层级更深的位置需显式传相对路径），未传时同样从 homeHref 派生。
  * 新增导航只需维护下面这一份 entries 清单。
- * @param {{ homeHref: string, trendsHref?: string, current: "home" | "archive" | "day" | "weekly" | "monthly" | "languages" | "trends" }} nav
+ * @param {{ homeHref: string, trendsHref?: string, current: "home" | "boards" | "archive" | "day" | "weekly" | "monthly" | "languages" | "trends" }} nav
  */
 function header(nav) {
   const rootHref = nav.homeHref.endsWith("/") ? nav.homeHref : `${nav.homeHref}/`;
   const entries = [
     { key: "home", href: nav.homeHref, label: "今日" },
+    { key: "boards", href: `${rootHref}boards/`, label: "独立榜" },
     { key: "weekly", href: `${rootHref}weekly/`, label: "周榜" },
     { key: "monthly", href: `${rootHref}monthly/`, label: "月榜" },
     { key: "languages", href: `${rootHref}languages/`, label: "语言" },
@@ -215,7 +209,7 @@ function rankingRow({ repo, rank, url, activity = "", avatar = "", details = "",
           <p class="desc">${repo.description ? escapeHtml(repo.description) : "暂无简介"}</p>
           <div class="meta">
             ${languageChip(repo)}
-            <span class="stars">★ ${formatCount(repo.stars)}</span>
+            ${repo.stars == null ? "" : `<span class="stars">★ ${formatCount(repo.stars)}</span>`}
             ${note}
           </div>
           ${details}
@@ -344,7 +338,7 @@ function aggregateCard(entry, windowDays) {
 /**
  * 周/月聚合榜页。窗口内快照不足 2 天、或没有仓库上榜 ≥2 天时渲染友好空状态。
  * @param {{ heading: string, entries: object[], windowDays: number,
- *    start: string, end: string, nav: object, emptyMessage: string, sample?: boolean }} options
+ *    start: string, end: string, nav: object, emptyMessage: string, observedDays: number, independentHref?: string }} options
  */
 function aggregatePage({
   heading,
@@ -354,7 +348,8 @@ function aggregatePage({
   end,
   nav,
   emptyMessage,
-  sample = false,
+  observedDays,
+  independentHref,
 }) {
   const cards = entries.length
     ? `
@@ -371,8 +366,8 @@ function aggregatePage({
     <section class="hero">
 
       <h1>${escapeHtml(heading)}</h1>
-      <p class="lede">${escapeHtml(start)} 至 ${escapeHtml(end)}（${windowDays} 天）· 按区间星标增量排序，仅收录出现 ≥2 天的仓库</p>
-      ${sample ? `<p class="banner sample">聚合窗口内包含<strong>示例数据</strong>，不是完整的线上抓取结果。</p>` : ""}
+      <p class="lede">${start ? `${escapeHtml(start)} 至 ${escapeHtml(end)}（${windowDays} 天）· ` : ""}总日榜归档聚合，非 GitHub 原生${escapeHtml(heading)}。窗口内有 ${observedDays} 天真实快照，仅累计仓库上榜当天记录的新增星标，并要求出现 ≥2 天。</p>
+      ${independentHref ? `<p class="hero-links board-tabs"><a href="${independentHref}">查看独立采集的 GitHub ${escapeHtml(heading)}</a></p>` : ""}
     </section>
     ${cards}
   </main>
@@ -400,7 +395,8 @@ function languagesIndexPage(boards, nav, latestDate) {
   <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
       <h1>语言子榜</h1>
-      <p class="lede">共 ${boards.length} 种语言${latestDate ? ` · 数据截至 ${escapeHtml(latestDate)}` : ""}。</p>
+      <p class="lede">从总日榜归档按语言筛选，不是 GitHub 原生语言榜。共 ${boards.length} 种语言${latestDate ? ` · 数据截至 ${escapeHtml(latestDate)}` : ""}。</p>
+      <p class="hero-links board-tabs"><a href="../boards/">查看独立语言榜</a></p>
     </section>
     <section class="month-group">
       <h2 class="month-heading">精选语言</h2>
@@ -417,7 +413,7 @@ function languagesIndexPage(boards, nav, latestDate) {
  * @param {object} nav
  * @param {string} latestDate
  */
-function languageBoardPage(board, nav, latestDate) {
+function languageBoardPage(board, nav, latestDate, independentHref) {
   const cards = board.repos.length
     ? `
     <section class="cards" aria-label="语言子榜">
@@ -425,7 +421,7 @@ function languageBoardPage(board, nav, latestDate) {
       ${board.repos.map((repo) => repoCard(repo)).join("\n")}
     </section>`
     : `
-    <p class="empty">最新一天（${escapeHtml(latestDate)}）没有 ${escapeHtml(board.language)} 仓库上榜。</p>
+    <p class="empty">最新一天（${escapeHtml(latestDate)}）的总日榜没有 ${escapeHtml(board.language)} 仓库上榜。</p>
     <p class="hero-links"><a href="../../days/${escapeHtml(board.lastSeen)}/">查看最近上榜日：${escapeHtml(board.lastSeen)}</a></p>`;
 
   return `
@@ -433,7 +429,8 @@ function languageBoardPage(board, nav, latestDate) {
   <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
       <h1>${escapeHtml(board.language)}</h1>
-      <p class="lede">${escapeHtml(latestDate)} 共 ${board.repos.length} 个仓库上榜</p>
+      <p class="lede">${escapeHtml(latestDate)} · 总日榜按语言筛选${board.repos.length ? ` · ${board.repos.length} 个仓库` : ""}，非独立采集。</p>
+      ${independentHref ? `<p class="hero-links board-tabs"><a href="${independentHref}">查看 GitHub 独立语言日榜</a></p>` : ""}
     </section>
     ${cards}
   </main>
@@ -568,7 +565,8 @@ function trendsBody(trendIndex, historyDays) {
   <main class="wrap" id="main-content" tabindex="-1">
     <section class="hero">
       <h1>趋势档案</h1>
-      <p class="lede">${lede}</p>
+      <p class="lede">${lede} 这里只统计总日榜历史，不代表全站热度。</p>
+      <p class="hero-links board-tabs"><a href="../boards/">查看各独立榜的进出与名次变化</a></p>
     </section>
     ${leaderboard}
   </main>
@@ -583,7 +581,7 @@ function trendsBody(trendIndex, historyDays) {
  * fork 后覆盖成自己的 Pages 地址），feed 同时写入 site/feed.xml 并以
  * <link rel="alternate"> 出现在每一页的 <head> 里。
  *
- * @param {{ dataDir?: string, siteDir?: string, siteUrl?: string }} [options]
+ * @param {{ dataDir?: string, siteDir?: string, siteUrl?: string, boardDefinitions?: object[] }} [options]
  */
 export function generateSite(options = {}) {
   const dataDir = options.dataDir ?? join(repoRoot, "data");
@@ -595,6 +593,18 @@ export function generateSite(options = {}) {
   if (snapshots.length === 0) {
     throw new Error(`No daily JSON files found in ${dataDir}`);
   }
+
+  const boardArchives = loadBoardArchives(dataDir);
+  const realSnapshots = snapshots.filter((snapshot) => !snapshot.sample);
+  const boardAsOf = [realSnapshots[0]?.date, boardArchives.at(-1)?.date]
+    .filter(Boolean).sort().at(-1) ?? snapshots[0].date;
+  const independentBoards = buildBoardCatalog(boardArchives, options.boardDefinitions ?? DEFAULT_BOARDS)
+    .map((board) => ({ ...board, analysis: analyzeBoard(board, boardAsOf) }));
+  const boardByKey = new Map(independentBoards.map((board) => [board.key, board]));
+  const independentHref = (key, homeHref) => {
+    const board = boardByKey.get(key);
+    return board ? `${homeHref}boards/${boardHref(board)}` : null;
+  };
 
   rmSync(siteDir, { recursive: true, force: true });
   mkdirSync(join(siteDir, "assets"), { recursive: true });
@@ -610,6 +620,14 @@ export function generateSite(options = {}) {
     copyFileSync(join(dataDir, name), join(siteDir, "data", name));
   }
 
+  if (boardArchives.length) {
+    mkdirSync(join(siteDir, "data/boards"), { recursive: true });
+    for (const { date } of boardArchives) {
+      const file = `boards/${date}.json`;
+      copyFileSync(join(dataDir, file), join(siteDir, "data", file));
+    }
+  }
+
   writeFileSync(join(siteDir, ".nojekyll"), "");
   writeFileSync(join(siteDir, "assets/style.css"), SITE_CSS);
   writeFileSync(
@@ -621,7 +639,7 @@ export function generateSite(options = {}) {
   const dates = snapshots.map((item) => item.date);
 
   // 上榜档案：全部历史快照聚合（供总榜页与首页徽标使用）。
-  const trendIndex = buildTrendIndex(snapshots);
+  const trendIndex = buildTrendIndex(realSnapshots);
 
   writeFileSync(
     join(siteDir, "index.html"),
@@ -632,9 +650,9 @@ export function generateSite(options = {}) {
         latest,
         `${latest.date} · 今日热门`,
         { homeHref: "./", trendsHref: "./trends/", current: "home" },
-        `<p class="hero-links"><a href="./days/${latest.date}/">当日页面</a><a href="./data/${latest.date}.json">JSON 数据</a></p>`,
+        `<p class="hero-links"><a href="./days/${latest.date}/">当日页面</a><a href="./data/${latest.date}.json">JSON 数据</a><a href="./topics/">项目主题</a></p>`,
         "",
-        trendIndex,
+        latest.sample ? null : trendIndex,
       ),
       feedHref,
     ),
@@ -646,7 +664,7 @@ export function generateSite(options = {}) {
     page(
       "趋势档案 · GitHub 每日热门",
       "../assets/style.css",
-      trendsBody(trendIndex, snapshots.length),
+      trendsBody(trendIndex, realSnapshots.length),
       feedHref,
     ),
   );
@@ -686,7 +704,7 @@ export function generateSite(options = {}) {
       <p class="data-line">本日数据 JSON：<a href="../../data/${escapeHtml(snapshot.date)}.json">${escapeHtml(snapshot.date)}.json</a></p>`;
 
     // 单日页徽标用"截至当日"的前缀档案：snapshots 新到旧排序，slice(i) 即当日及更早的全部快照。
-    const prefixTrends = buildTrendIndex(snapshots.slice(i));
+    const prefixTrends = snapshot.sample ? null : buildTrendIndex(snapshots.slice(i).filter((day) => !day.sample));
 
     writeFileSync(
       join(dayDir, "index.html"),
@@ -710,16 +728,27 @@ export function generateSite(options = {}) {
     );
   }
 
-  // 多维榜单：周/月滚动聚合与语言子榜（聚合逻辑在 src/aggregate.js，纯函数）。
+  writeIndependentBoards(siteDir, feedHref, independentBoards, boardAsOf);
+  const topicSnapshot = realSnapshots.find((snapshot) => snapshot.date === boardAsOf);
+  const topicBoards = boardArchives.find((archive) => archive.date === boardAsOf)?.boards;
+  mkdirSync(join(siteDir, "topics"), { recursive: true });
+  writeFileSync(join(siteDir, "topics/index.html"), page(
+    "项目主题 · GitHub 每日热门",
+    "../assets/style.css",
+    `${header({ homeHref: "../", current: "boards" })}${renderTopics(topicSnapshot, topicBoards, boardAsOf)}${footer()}`,
+    feedHref,
+  ));
+
+  // 周/月滚动聚合与总日榜语言筛选（聚合逻辑见 src/aggregate.js）。
   const periodBoards = [
-    { key: "weekly", heading: "周榜", windowDays: 7, entries: weekly(snapshots), window: rollingWindow(snapshots, 7) },
-    { key: "monthly", heading: "月榜", windowDays: 30, entries: monthly(snapshots), window: rollingWindow(snapshots, 30) },
+    { key: "weekly", heading: "周榜", windowDays: 7, entries: weekly(realSnapshots), window: rollingWindow(realSnapshots, 7) },
+    { key: "monthly", heading: "月榜", windowDays: 30, entries: monthly(realSnapshots), window: rollingWindow(realSnapshots, 30) },
   ];
   for (const { key, heading, windowDays, entries, window } of periodBoards) {
     const emptyMessage =
       window.days.length < 2
         ? `数据不足：${heading}至少需要 2 天快照，当前窗口内只有 ${window.days.length} 天。`
-        : "窗口内没有仓库连续上榜 ≥2 天，暂时无法生成榜单。";
+        : "窗口内没有仓库上榜 ≥2 天，暂时无法生成榜单。";
     mkdirSync(join(siteDir, key), { recursive: true });
     writeFileSync(
       join(siteDir, key, "index.html"),
@@ -734,7 +763,8 @@ export function generateSite(options = {}) {
           end: window.end,
           nav: { homeHref: "../", current: key },
           emptyMessage,
-          sample: window.days.some((day) => day?.sample),
+          observedDays: window.days.length,
+          independentHref: independentHref(`all:${key}`, "../"),
         }),
         feedHref,
       ),
@@ -742,7 +772,8 @@ export function generateSite(options = {}) {
   }
 
   // 展示顺序可以变动，但每个已归档语言的书签始终可用。
-  const boards = languageBoards(snapshots, { includeUnfeatured: true });
+  const boards = languageBoards(realSnapshots, { includeUnfeatured: true });
+  const languageDate = realSnapshots[0]?.date ?? "";
   mkdirSync(join(siteDir, "languages"), { recursive: true });
   writeFileSync(
     join(siteDir, "languages/index.html"),
@@ -752,7 +783,7 @@ export function generateSite(options = {}) {
       languagesIndexPage(
         boards,
         { homeHref: "../", current: "languages" },
-        latest.date,
+        languageDate,
       ),
       feedHref,
     ),
@@ -768,7 +799,8 @@ export function generateSite(options = {}) {
         languageBoardPage(
           board,
           { homeHref: "../../", current: "languages" },
-          latest.date,
+          languageDate,
+          independentHref(`${board.slug}:daily`, "../../"),
         ),
         feedHref,
       ),
@@ -794,4 +826,58 @@ export function generateSite(options = {}) {
   );
 
   return { latestDate: latest.date, dates, siteDir, siteUrl };
+}
+
+function renderIndependentRankings(rows, period, comparison, coverage) {
+  return `
+    <section class="cards" aria-label="GitHub 独立榜单">
+      ${rankingHeader(`${BOARD_PERIODS[period].stars} Star`)}
+      ${rows.map(({ repo, previousRank, recent }) => {
+        const stars = period === "daily" && !Object.hasOwn(repo, "starsInPeriod")
+          ? repo.starsToday
+          : repo.starsInPeriod;
+        const activity = Number.isInteger(stars) && stars >= 0
+          ? `<span class="delta"><span class="delta-label">${BOARD_PERIODS[period].stars}</span> +${formatCount(stars)}</span>`
+          : "";
+        let movement = "";
+        if (comparison) {
+          const delta = previousRank === null ? null : previousRank - repo.rank;
+          const text = delta === null ? "较上次进入"
+            : delta > 0 ? `上升 ${delta} 位（原 #${previousRank}）`
+            : delta < 0 ? `下降 ${-delta} 位（原 #${previousRank}）`
+            : `排名不变（#${previousRank}）`;
+          movement = `<span class="streak">${text}</span>`;
+        }
+        const appearances = recent
+          ? `<span class="appear">近期有效快照上榜 ${recent.days} / ${coverage} 天 · 最好 #${recent.bestRank}</span>`
+          : "";
+        const url = `https://github.com/${repo.fullName.split("/").map(encodeURIComponent).join("/")}`;
+        return rankingRow({ repo, rank: repo.rank, url, activity, note: movement + appearances });
+      }).join("")}
+    </section>`;
+}
+
+function writeIndependentBoards(siteDir, feedHref, boards, asOf) {
+  function write(path, title, homeHref, body) {
+    const dir = join(siteDir, "boards", path);
+    const nav = header({ homeHref, current: "boards" });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), page(
+      `${title} · GitHub 每日热门`,
+      `${homeHref}assets/style.css`,
+      `${nav}<main class="wrap" id="main-content" tabindex="-1">${body}</main>${footer()}`,
+      feedHref,
+    ));
+  }
+
+  write(".", "GitHub 独立榜单", "../", boardsIndex(boards, asOf));
+  for (const board of boards) {
+    const siblings = boards.filter((item) => item.languageSlug === board.languageSlug);
+    write(
+      boardHref(board),
+      `${boardLanguage(board)} · ${BOARD_PERIODS[board.period].name}`,
+      "../../../",
+      boardDetail(board, siblings, asOf, renderIndependentRankings),
+    );
+  }
 }

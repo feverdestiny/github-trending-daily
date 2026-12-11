@@ -101,19 +101,19 @@ function selectRepoCards($) {
 }
 
 /**
- * 结构化提取「今日新增星标」,不依赖任何界面文案(英文或本地化)。
+ * 结构化提取「当前榜单周期新增星标」，不依赖本地化文案。
  * 按可靠度依次尝试,命中即返回:
  *   1. class 含 float-sm-right 的元素——GitHub 现行把日增量放在这个右浮动
  *      元素里(span 或链接都兼容),属性比文案稳定;
  *   2. 卡片里第二个指向 /stargazers 的链接——若日增量改成链接形态(与总星标
  *      相同的 href 模式、不同类名),按文档顺序总星标在前、日增量在后。
  * 文案只用于取数字(parseCount),本地化语言不影响结果。
- * 找不到日增量时按既有 schema 约定返回 0。
+ * 缺失或无法解析返回 null；旧日榜在写入时继续缺省为 0。
  * @param {import("cheerio").CheerioAPI} $
  * @param {import("cheerio").Element} card
- * @returns {number}
+ * @returns {number | null}
  */
-function extractStarsToday($, card) {
+function extractPeriodStars($, card) {
   const $card = $(card);
 
   const candidates = [
@@ -122,10 +122,10 @@ function extractStarsToday($, card) {
   ];
 
   for (const el of candidates) {
-    const count = parseCount($(el).text());
-    if (count > 0) return count;
+    const value = $(el).text();
+    if (/\d/.test(value)) return parseCount(value);
   }
-  return 0;
+  return null;
 }
 
 /**
@@ -162,6 +162,10 @@ export function parseTrendingHtml(html) {
     );
   }
 
+  return parseRepoCards($, cards);
+}
+
+function parseRepoCards($, cards, period) {
   const repos = [];
   const seen = new Set();
   for (const card of cards) {
@@ -179,8 +183,7 @@ export function parseTrendingHtml(html) {
     const starsText = $card.find('a[href*="/stargazers"]').first().text();
     const stars = parseCount(starsText);
 
-    // 日增量走结构化定位(见 extractStarsToday),不匹配任何界面文案。
-    const starsToday = extractStarsToday($, card);
+    const periodStars = extractPeriodStars($, card);
 
     repos.push({
       rank: repos.length + 1,
@@ -191,7 +194,8 @@ export function parseTrendingHtml(html) {
       description,
       language,
       stars,
-      starsToday,
+      ...(!period || period === "daily" ? { starsToday: periodStars ?? 0 } : {}),
+      ...(period ? { starsInPeriod: periodStars } : {}),
     });
   }
 
@@ -202,4 +206,41 @@ export function parseTrendingHtml(html) {
   }
 
   return repos;
+}
+
+/**
+ * 独立榜只接收 GitHub 返回的目标语言和周期。缺失选择器或榜单内容时，
+ * 不把改版/登录墙误当成官方空榜。
+ */
+export function parseTrendingBoardHtml(html, { source, period }) {
+  const $ = load(html);
+  const expected = new URL(source);
+  const menu = $("main .Box-header #select-menu-date");
+  const selected = menu.find("a[role='menuitemradio'][aria-checked='true']").attr("href");
+  const canonical = $("link[rel='canonical']").attr("href");
+  if (!matchesTrendingUrl(canonical, expected) || !matchesTrendingUrl(selected, expected, period)) {
+    throw new ParseError("Trending page did not confirm the requested language and period.");
+  }
+
+  const box = menu.closest(".Box");
+  const cards = box.find("article.Box-row").toArray();
+  if (cards.length) return parseRepoCards($, cards, period);
+
+  const empty = box.find(".blankslate-heading").text().replace(/\s+/g, " ").trim();
+  if (/^It looks like we don['’]t have any trending repositories\b/i.test(empty)) return [];
+  throw new ParseError("Trending board contained neither repository cards nor GitHub's empty state.");
+}
+
+function matchesTrendingUrl(href, expected, period) {
+  try {
+    if (!href) return false;
+    const actual = new URL(href, expected.origin);
+    return actual.origin === expected.origin
+      && decodeURIComponent(actual.pathname) === decodeURIComponent(expected.pathname)
+      && (!period || (
+        actual.searchParams.get("since") === period && !actual.searchParams.has("spoken_language_code")
+      ));
+  } catch {
+    return false;
+  }
 }

@@ -2,17 +2,19 @@
 
 [![Update trending and deploy Pages](https://github.com/feverdestiny/github-trending-daily/actions/workflows/update-and-deploy.yml/badge.svg)](https://github.com/feverdestiny/github-trending-daily/actions/workflows/update-and-deploy.yml)
 
-每天抓取一次 [GitHub Trending](https://github.com/trending?since=daily)（全语言、按日），把结果存成 JSON 归档，并生成静态网站发布到 GitHub Pages。
+每天观察一次 [GitHub Trending](https://github.com/trending?since=daily)，把全语言日榜与独立语言/周期榜存为 JSON，再生成 GitHub Pages 静态站。采集的是公开榜单样本，不是全 GitHub 项目库。
 
 **在线地址：<https://feverdestiny.github.io/github-trending-daily/>**
 
 ## 页面
 
-- 首页：当天（或最新一天）的热门仓库卡片列表
+- 首页：最新的全语言日榜，顺序以 GitHub Trending 为准。
+- 独立榜单 `/boards/`：GitHub 单独提供的语言日/周/月榜与全语言周/月榜。
+- 项目主题 `/topics/`：按已观察到的仓库自填 GitHub Topics 浏览，标明元数据覆盖，不把未富集当成无标签。
 - [归档](https://feverdestiny.github.io/github-trending-daily/archive/)：所有已保存的日报，按月分组、每页 30 天分页，最新在上
 - 每日页：`/days/YYYY-MM-DD/`，保留前/后日导航
 
-每条卡片包含排名、仓库全名（外链到 GitHub）、简介、话题标签、许可证、主语言、总星标、当日新增星标，以及 Hacker News / Reddit 的讨论搜索外链（纯 URL 模板，零抓取）。站点深浅色跟随系统并可手动切换，移动端优先适配。
+每条榜单记录包含排名、仓库全名（外链到 GitHub）、简介、话题标签、许可证、主语言、总星标、当日新增星标，以及 Hacker News / Reddit 的讨论搜索外链（纯 URL 模板，零抓取）。站点深浅色跟随系统并可手动切换，移动端优先适配。
 
 ## 数据直出
 
@@ -35,7 +37,7 @@ https://feverdestiny.github.io/github-trending-daily/data/YYYY-MM-DD.json
 
 工作流会在每天 **UTC 00:00**（约北京时间 08:00）自动跑一次，也会在你手动触发时跑。它会：
 
-1. 抓取趋势页并写入 `data/YYYY-MM-DD.json`（日期按 UTC）
+1. 采集全语言日榜和独立分榜，分别写入 `data/YYYY-MM-DD.json` 与 `data/boards/YYYY-MM-DD.json`（快照日期按 UTC）
 2. 用全部历史 JSON 重新生成 `site/`
 3. 如有变更，用 bot 账号提交 `data/` 快照（`chore: update trending YYYY-MM-DD`）；生成的 `site/` 不再入库，仅作为 Pages 部署产物上传
 4. 用 `actions/upload-pages-artifact` + `actions/deploy-pages` 发布
@@ -47,13 +49,15 @@ https://feverdestiny.github.io/github-trending-daily/data/YYYY-MM-DD.json
 ```bash
 npm ci
 npm test
-npm run update    # 等价于 fetch + generate
+npm run update    # 收集全语言日榜与独立分榜，再生成站点
 ```
 
 单独命令：
 
 ```bash
-npm run fetch     # 只抓取，写入 data/YYYY-MM-DD.json
+npm run fetch     # 只抓全语言日榜，写入 data/YYYY-MM-DD.json
+npm run update -- --daily-only  # 跳过独立分榜
+npm run update -- --sample      # 离线示例，不采独立分榜
 npm run generate  # 或 npm run build，根据 data/ 生成 site/
 npm run preview   # 生成后在 http://localhost:4173 预览
 ```
@@ -83,7 +87,7 @@ npm run preview   # 生成后在 http://localhost:4173 预览
 }
 ```
 
-网络抓取失败且当日没有快照时，才写入标有 `"sample": true` 的示例，页面也会标明「示例数据」。降级或显式 `--sample` 不会覆盖同日已有快照；下次实抓成功会用真实数据替换示例。遇到 HTML 结构无法解析时不写入快照，保留原文件并报错。
+网络抓取失败且当日没有快照时，才写入标有 `"sample": true` 的示例，页面也会标明「示例数据」。降级或显式 `--sample` 不会覆盖同日已有快照；下次实抓成功会用真实数据替换示例。遇到 HTML 结构持续无法解析时不写入快照，保留原文件并报错。明确被限流时不写示例，仅保留原数据。
 
 Schema v2 起每条仓库记录还可能带可选富集字段：`topics`（话题字符串数组）、`license`（SPDX id，如 `"MIT"`，无许可证为 `null`）、`ownerAvatarUrl`（作者头像，或 `null`）。旧 v1 快照没有这些字段，站点对两者都能正常渲染（缺省区块直接省略）。
 
@@ -91,9 +95,18 @@ Schema v2 起每条仓库记录还可能带可选富集字段：`topics`（话�
 
 这是对 GitHub **非官方 HTML** 的解析（cheerio），不是公开 API。页面结构一变，选择器就可能失效。解析器做了多层回退，并会在空页面 / 残缺 HTML 上抛出明确错误；若每日任务突然失败，优先对照 `https://github.com/trending?since=daily` 的 markup 更新 `src/parse-trending.js`。
 
-## 周榜、月榜与语言子榜
+## 独立榜单怎么采
 
-站点在每日榜单之外，还会在生成时从全部快照即时聚合出三类页面（聚合逻辑在 `src/aggregate.js`，全部为纯函数）：
+- **旧流程**：请求 GitHub Trending 的全语言 Daily HTML，用 Cheerio 读仓库、名次、星标等字段；可用时，再调用 GitHub REST API 补充 Topics、许可证和头像。已有语言归档只从全语言日榜筛选，周/月榜也来自本仓库对每日入榜样本的历史聚合。
+- **独立榜**：对 JavaScript、TypeScript、Python、Go、Rust、Java、C++、Shell 分别采集 GitHub 原生日/周/月榜，另采集全语言周榜和月榜。榜单的定义集中在 `src/boards.js`，可按需扩展，不把未配置的语言说成已采集。
+- **控制请求**：串行、间隔请求、有限重试。同一天已成功的独立子榜默认不再请求；被拒绝、限流或服务端要求等待时，停止该批次并遵守 `Retry-After`；没有有效的等待提示时至少冷却 30 分钟。冷却状态跨重跑和 UTC 日期共享，期间只生成已存数据，不访问 Trending，也不会新建示例快照。HTML 变更导致无法解析时标记失败、保留已采历史，不把它当成真实空榜。独立榜可部分成功，失败不会阻断全语言日榜发布。
+- **读出**：`data/boards/YYYY-MM-DD.json` 另存每个来源的 URL、时间、状态和仓库列表，并从 `/data/boards/YYYY-MM-DD.json` 原样公开。当天没有请求就没有记录，已请求但失败与来源确认空榜是不同状态。同日失败不会覆盖此前成功采到的榜单。历史快照无法补出过去原生榜单的完整名单。
+- **分析口径**：GitHub 原生榜的名次与时段增量只在同一语言和同一周期内比较；相邻两次原生榜的可见变化不代表整个 GitHub 的排名变化。周/月的重叠周期数据不相加。页面标注观测/覆盖窗口；新出现表示该榜由上次未出现变为本次出现，不等于仓库新建。
+- **代理策略**：优先用确定性的采集程序。若需要 AI 代理，更适合让它读失败样本、找模板变化、提出解析修复交由测试验证。它不应自主绕过拒绝或限流，也不参与生成权威榜单数据。新增独立榜和分析不需要模型调用。
+
+## 历史聚合周/月榜与语言归档
+
+这些旧路由仍从全语言日榜生成，和独立采集的 GitHub 榜并列保留（聚合逻辑在 `src/aggregate.js`，全部为纯函数）：
 
 - **周榜** `/weekly/`：以最新一天为终点的滚动 7 天窗口（按日历日计算，快照缺天不影响归属），把窗口内每个仓库的每日新增星标求和得到区间增量（`+N (7天)`）并降序排名；只收录窗口内出现 ≥2 天的仓库，过滤单日脉冲。同增量依次比总星标、最佳排名。
 - **月榜** `/monthly/`：同规则，窗口 30 天（`+N (30天)`）。

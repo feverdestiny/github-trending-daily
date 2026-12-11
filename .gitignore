@@ -3,3 +3,6 @@ node_modules/
 *.log
 # 生成的静态站点只作为 Pages 部署产物，不再入库
 site/
+# 分榜采集的短期锁和同目录原子写入暂存文件
+/data/boards/.*
+/data/.trending-pause.json.*

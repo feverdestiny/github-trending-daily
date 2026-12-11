@@ -91,9 +91,11 @@ export async function fetchRepoMetadata(fullName, options = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(
+    throw Object.assign(new Error(
       `GitHub API returned HTTP ${response.status} ${response.statusText} for ${fullName}`,
-    );
+    ), {
+      stopEnrichment: [401, 403, 429].includes(response.status) || Boolean(response.headers?.get("retry-after")),
+    });
   }
 
   let payload;
@@ -109,8 +111,8 @@ export async function fetchRepoMetadata(fullName, options = {}) {
 
 /**
  * 为解析出的仓库列表就地补齐 v2 字段（topics/license/ownerAvatarUrl）。
- * 全部仓库并发请求（Promise.allSettled，量级 ~20，简单并发即可）；
- * 任何单仓库失败只警告不抛出，函数本身保证 resolve。
+ * 串行请求以避免瞬时突发；遇认证失败、拒绝或限流则停止富集，
+ * 但不影响榜单发布。单仓库的普通失败只报警，不影响后续仓库。
  *
  * @param {Array<{ fullName: string, topics?: string[], license?: string | null, ownerAvatarUrl?: string | null }>} repos
  * @param {{
@@ -134,23 +136,18 @@ export async function enrichRepos(repos, options = {}) {
         fetch: options.fetch,
       }));
 
-  // Promise.resolve().then 包一层：即便注入的 client 同步抛错也按单仓库失败处理。
-  const settled = await Promise.allSettled(
-    repos.map((repo) => Promise.resolve().then(() => client(repo.fullName))),
-  );
-
-  settled.forEach((result, index) => {
-    const repo = repos[index];
-    if (result.status === "fulfilled") {
-      repo.topics = result.value.topics;
-      repo.license = result.value.license;
-      repo.ownerAvatarUrl = result.value.ownerAvatarUrl;
-      return;
+  for (const repo of repos) {
+    try {
+      const metadata = await client(repo.fullName);
+      repo.topics = metadata.topics;
+      repo.license = metadata.license;
+      repo.ownerAvatarUrl = metadata.ownerAvatarUrl;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`[enrich] ${repo.fullName}: metadata unavailable (${reason})`);
+      if (error?.stopEnrichment) break;
     }
-    const reason =
-      result.reason instanceof Error ? result.reason.message : String(result.reason);
-    console.error(`[enrich] ${repo.fullName}: metadata unavailable (${reason})`);
-  });
+  }
 
   return repos;
 }

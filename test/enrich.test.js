@@ -231,6 +231,20 @@ describe("enrichRepos", () => {
     assert.match(lines[0], /403/);
   });
 
+  it("stops further REST requests after a 429 and does not write fake metadata", async () => {
+    const repos = makeRepos();
+    const calls = [];
+    await captureStderr(() => enrichRepos(repos, {
+      token: "",
+      fetch: async (url) => {
+        calls.push(url);
+        return { ok: false, status: 429, statusText: "Too Many Requests" };
+      },
+    }));
+    assert.deepEqual(calls, ["https://api.github.com/repos/acme/rocket"]);
+    assert.ok(repos.every((repo) => !("topics" in repo)));
+  });
+
   it("contains a client that throws synchronously", async () => {
     const client = () => {
       throw new Error("sync boom");
